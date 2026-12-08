@@ -18,7 +18,7 @@ typedef struct RecSndCommand {
 } RecSndCommand;
 
 typedef struct RecExtSoundHeader {
-    uint8_t *samplePtr;
+    uint32_t samplePtr; /* Classic Mac OS 32-bit Ptr */
     uint32_t numChannels;
     uint32_t sampleRate; /* UnsignedFixed 16.16 */
     uint32_t loopStart;
@@ -27,9 +27,9 @@ typedef struct RecExtSoundHeader {
     uint8_t baseFrequency; /* 60 = kMiddleC */
     uint32_t numFrames;
     uint8_t AIFFSampleRate[10];
-    void *markerChunk;
-    void *instrumentChunks;
-    void *AESRecording;
+    uint32_t markerChunk;
+    uint32_t instrumentChunks;
+    uint32_t AESRecording;
     uint16_t sampleSize; /* 16 */
     uint16_t futureUse1;
     uint32_t futureUse2;

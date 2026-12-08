@@ -198,7 +198,7 @@ AudMac *aud_mac_open(uint32_t sample_rate)
     for (int i = 0; i < kAudHwBufs; i++) {
         am->hw_bufs[i] = au_calloc((size_t)kAudHwFrames * 2u * sizeof(int16_t));
         memset(&am->hdrs[i], 0, sizeof am->hdrs[i]);
-        am->hdrs[i].samplePtr = (uint8_t *)am->hw_bufs[i];
+        am->hdrs[i].samplePtr = (uint32_t)(uintptr_t)am->hw_bufs[i];
         am->hdrs[i].numChannels = 2;
         am->hdrs[i].sampleRate = sample_rate << 16;
         am->hdrs[i].encode = kRecExtSH;
@@ -425,9 +425,9 @@ uint32_t aud_mac_clock_ms(AudMac *am)
     if (!am || am->sample_rate == 0)
         return 0;
     uint64_t played_ms = (am->total_played_frames * 1000ULL) / (uint64_t)am->sample_rate;
-    uint64_t queued_ms = (am->total_queued_frames * 1000ULL) / (uint64_t)am->sample_rate;
 
 #ifdef RECORDILLA_MACOS9
+    uint64_t queued_ms = (am->total_queued_frames * 1000ULL) / (uint64_t)am->sample_rate;
     if (!am->paused && am->total_queued_frames > am->total_played_frames) {
         unsigned long dt = TickCount() - am->last_tick_sync;
         uint64_t interp_ms = ((uint64_t)dt * 1000ULL) / 60ULL;
