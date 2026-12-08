@@ -48,6 +48,7 @@ target_compile_definitions(rec_faad2 PRIVATE
     HAVE_STRINGS_H=1
     HAVE_MEMORY_H=1
     STDC_HEADERS=1
+    PACKAGE_VERSION="2.11"
     FAAD2_VERSION="2.11"
 )
 target_compile_options(rec_faad2 PRIVATE -O2 -w)
