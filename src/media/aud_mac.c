@@ -20,6 +20,9 @@ enum {
 #ifdef RECORDILLA_MACOS9
 #include <Multiverse.h>
 
+extern pascal OSErr HoldMemory(void *address, unsigned long count);
+extern pascal OSErr UnholdMemory(void *address, unsigned long count);
+
 enum {
     kRecSampledSynth = 5,
     kRecInitStereo = 0x00C0L,

@@ -705,7 +705,7 @@ static void handle_mouse_down(const EventRecord *ev)
         return;
     }
     if (part == inSysWindow) {
-        SystemClick(ev, win);
+        SystemClick((EventRecord *)ev, win);
         return;
     }
     if (win != g_app.win)
