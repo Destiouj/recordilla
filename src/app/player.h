@@ -9,23 +9,29 @@
 #include <Multiverse.h>
 
 #include "net/net.h"
-#include "yt_innertube.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
 typedef struct RecPlayer RecPlayer;
 
+typedef struct RecStreamSpec {
+    const char *primary_url; /* Muxed MP4, video stream, or audio stream */
+    const char *audio_url;   /* Optional secondary audio URL (for 2-track DASH) */
+    const char *user_agent;  /* Optional HTTP User-Agent */
+    const char *title;       /* Optional display title */
+    uint64_t primary_len;    /* Optional expected byte length (0 if unknown) */
+    uint64_t audio_len;      /* Optional expected audio byte length */
+    bool want_video;         /* true = video+audio, false = audio-only */
+    bool fullscreen;         /* true = open directly in fullscreen */
+} RecStreamSpec;
+
 void rec_player_global_init(void);
 RecPlayer *rec_player_new(WindowPtr win, AuNet *net);
 void rec_player_free(RecPlayer *p);
 
-/* Starts playback of a resolved YouTube item (audio-only, muxed 360p, or 2-track DASH). */
-bool rec_player_play_yt(RecPlayer *p, const YtMediaInfo *info, bool want_video, int target_res, bool fullscreen,
-                        const Rect *player_rect);
-
-/* Starts playback of a direct HTTP/HTTPS .mp4/.m4a URL. */
-bool rec_player_play_url(RecPlayer *p, const char *url, bool want_video, bool fullscreen, const Rect *player_rect);
+/* Starts playback of any HTTP/HTTPS stream (progressive MP4, DASH 1- or 2-track, M4A). */
+bool rec_player_play_stream(RecPlayer *p, const RecStreamSpec *spec, const Rect *player_rect);
 
 /* Starts playback of a local Mac OS 9 .mp4/.m4a/.mov file. */
 bool rec_player_play_file(RecPlayer *p, const FSSpec *spec, bool fullscreen, const Rect *player_rect);

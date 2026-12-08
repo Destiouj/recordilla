@@ -1,6 +1,5 @@
 /* Host unit tests for Recordilla media demuxer, codecs, blitter, YouTube & updater parsers. */
 #include "app/updater.h"
-#include "app/yt_innertube.h"
 #include "core/core.h"
 #include "media/aud_dec.h"
 #include "media/aud_mac.h"
@@ -320,16 +319,8 @@ static void test_aud_mac_ring(void)
     aud_mac_close(am);
 }
 
-static void test_yt_and_updater(void)
+static void test_updater(void)
 {
-    char vid[16] = {0};
-    CHECK(yt_extract_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ", vid));
-    CHECK(strcmp(vid, "dQw4w9WgXcQ") == 0);
-
-    char list[64] = {0};
-    CHECK(yt_extract_playlist_id("https://www.youtube.com/playlist?list=PL1234567890abcdef", list));
-    CHECK(strcmp(list, "PL1234567890abcdef") == 0);
-
     CHECK(updater_compare_ver("0.1.2", "0.1.1") > 0);
     CHECK(updater_compare_ver("0.1.1", "0.1.1") == 0);
 
@@ -344,7 +335,7 @@ int main(void)
     test_mp4_probe_and_demux();
     test_yuv_blit();
     test_aud_mac_ring();
-    test_yt_and_updater();
+    test_updater();
     printf("All Recordilla host tests passed!\n");
     return 0;
 }

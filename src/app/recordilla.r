@@ -1,4 +1,4 @@
-/* Recordilla resources: memory partition, menus, alerts. */
+/* Recordilla standalone Mac OS 9 system player resources. */
 #include "Processes.r"
 #include "Menus.r"
 #include "Dialogs.r"
@@ -26,7 +26,7 @@ resource 'SIZE' (-1) {
 };
 
 resource 'MBAR' (128) {
-	{ 128, 129, 130, 132 }
+	{ 128, 129, 130 }
 };
 
 resource 'MENU' (128) {
@@ -41,16 +41,14 @@ resource 'MENU' (129) {
 	129, textMenuProc, allEnabled, enabled, "File",
 	{
 		"Open File...", noIcon, "O", noMark, plain;
-		"Search / URL...", noIcon, "L", noMark, plain;
+		"Open URL...", noIcon, "U", noMark, plain;
 		"-", noIcon, noKey, noMark, plain;
 		"Play / Pause", noIcon, noKey, noMark, plain;
 		"Stop", noIcon, ".", noMark, plain;
-		"Previous Track", noIcon, "[", noMark, plain;
-		"Next Track", noIcon, "]", noMark, plain;
 		"Fullscreen", noIcon, "F", noMark, plain;
 		"-", noIcon, noKey, noMark, plain;
-		"Preferences...", noIcon, ",", noMark, plain;
-		"Check for Updates...", noIcon, "U", noMark, plain;
+		"Check for Updates...", noIcon, noKey, noMark, plain;
+		"Versions...", noIcon, noKey, noMark, plain;
 		"-", noIcon, noKey, noMark, plain;
 		"Quit", noIcon, "Q", noMark, plain
 	}
@@ -65,36 +63,6 @@ resource 'MENU' (130) {
 		"Clear", noIcon, noKey, noMark, plain;
 		"-", noIcon, noKey, noMark, plain;
 		"Select All", noIcon, "A", noMark, plain
-	}
-};
-
-/* 131: Video resolution popup menu in Preferences */
-resource 'MENU' (131) {
-	131, textMenuProc, allEnabled, enabled, "Resolution",
-	{
-		"144p", noIcon, noKey, noMark, plain;
-		"240p", noIcon, noKey, noMark, plain;
-		"360p (Muxed)", noIcon, noKey, noMark, plain;
-		"480p", noIcon, noKey, noMark, plain;
-		"720p", noIcon, noKey, noMark, plain
-	}
-};
-
-/* 132: Options menu in menu bar */
-resource 'MENU' (132) {
-	132, textMenuProc, allEnabled, enabled, "Options",
-	{
-		"Audio Only (AAC)", noIcon, noKey, noMark, plain;
-		"Video (H.264 + AAC)", noIcon, noKey, noMark, plain;
-		"-", noIcon, noKey, noMark, plain;
-		"144p", noIcon, noKey, noMark, plain;
-		"240p", noIcon, noKey, noMark, plain;
-		"360p (Muxed)", noIcon, noKey, noMark, plain;
-		"480p", noIcon, noKey, noMark, plain;
-		"720p", noIcon, noKey, noMark, plain;
-		"-", noIcon, noKey, noMark, plain;
-		"Fullscreen Video", noIcon, noKey, noMark, plain;
-		"Auto-Play Next", noIcon, noKey, noMark, plain
 	}
 };
 
@@ -175,8 +143,8 @@ resource 'DITL' (138) {
 		{120, 326, 140, 394}, Button { enabled, "OK" };
 		{14, 72, 34, 394}, StaticText { disabled, "Recordilla ^0" };
 		{38, 72, 112, 394}, StaticText { disabled,
-			"Native H.264 + AAC streaming media player for Mac OS 9.\r"
-			"Zero QuickTime 6, zero loopback, direct HTTPS & local files.\r"
+			"Standalone H.264 + AAC system media player for Mac OS 9.\r"
+			"Zero QuickTime 6, zero loopback. Apple Event IPC ('RCDL').\r"
 			"Decoder: ^1" }
 	}
 };

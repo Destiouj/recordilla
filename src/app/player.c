@@ -472,7 +472,7 @@ static void draw_canvas(RecPlayer *p, WindowPtr target, const Rect *box)
         TextFont(3);
         TextSize(10);
         TextFace(0);
-        const char *msg = p->status_msg[0] ? p->status_msg : "Ready. Search YouTube, paste URL, or File > Open.";
+        const char *msg = p->status_msg[0] ? p->status_msg : "Ready. File > Open File (Cmd+O) or Open URL (Cmd+U).";
         Str255 ps;
         to_pstr(msg, ps);
         short tw = StringWidth(ps);
@@ -988,81 +988,51 @@ void rec_player_free(RecPlayer *p)
     au_free(p);
 }
 
-bool rec_player_play_yt(RecPlayer *p, const YtMediaInfo *info, bool want_video, int target_res, bool fullscreen,
-                        const Rect *player_rect)
+bool rec_player_play_stream(RecPlayer *p, const RecStreamSpec *spec, const Rect *player_rect)
 {
-    if (!p || !info || !player_rect)
+    if (!p || !spec || !spec->primary_url || !spec->primary_url[0] || !player_rect)
         return false;
     rec_player_stop(p);
     p->rect = *player_rect;
     compute_layout(p);
 
-    const YtVideoFmt *vf = want_video ? yt_media_pick_video(info, target_res) : NULL;
-    const char *vurl = vf ? vf->url : (want_video ? info->video_url : NULL);
-    uint64_t vlen = vf ? vf->len : info->video_len;
-    bool vmuxed = vf ? vf->is_muxed : info->video_is_muxed;
-    const char *vlabel = vf ? vf->label : info->video_label;
+    const char *ua = (spec->user_agent && spec->user_agent[0]) ? spec->user_agent : "Recordilla/0.1 (Mac OS 9)";
+    bool has_aud = (spec->audio_url && spec->audio_url[0]);
 
-    bool use_video = want_video && vurl && vurl[0];
-    if (!use_video && (!info->audio_url || !info->audio_url[0])) {
-        set_error(p, "No playable stream found.");
-        return false;
-    }
+    p->want_video = spec->want_video;
+    p->want_fullscreen = spec->want_video && spec->fullscreen;
+    p->two_track = spec->want_video && has_aud;
+    snprintf(p->label, sizeof p->label, "%s",
+             (spec->title && spec->title[0]) ? spec->title : (spec->want_video ? "Stream" : "AAC Audio"));
 
-    const char *ua = info->stream_ua[0] ? info->stream_ua : YT_IOS_UA;
-    p->want_video = use_video;
-    p->want_fullscreen = use_video && fullscreen;
-    p->two_track = use_video && !vmuxed && info->audio_url && info->audio_url[0];
-    snprintf(p->label, sizeof p->label, "%s", use_video ? (vlabel && vlabel[0] ? vlabel : "MP4") : "M4A Audio");
-
-    if (use_video && vmuxed) {
-        p->v_sb = stream_buf_open_url(p->net, vurl, ua, vlen, kVidWinCap);
-        if (!p->v_sb) {
-            set_error(p, "Could not open video stream.");
-            return false;
-        }
-        p->state = PS_PROBE_MOOV;
-        set_status(p, "Connecting to video stream...");
-    } else if (use_video && p->two_track) {
-        p->v_sb = stream_buf_open_url(p->net, vurl, ua, vlen, kVidWinCap);
-        p->a_sb = stream_buf_open_url(p->net, info->audio_url, ua, info->audio_len, kAudWinCap);
+    if (p->two_track) {
+        p->v_sb = stream_buf_open_url(p->net, spec->primary_url, ua, spec->primary_len, kVidWinCap);
+        p->a_sb = stream_buf_open_url(p->net, spec->audio_url, ua, spec->audio_len, kAudWinCap);
         if (!p->v_sb || !p->a_sb) {
             rec_player_stop(p);
-            set_error(p, "Could not open DASH streams.");
+            set_error(p, "Could not open 2-track DASH stream.");
             return false;
         }
         p->state = PS_PROBE_DASH;
         set_status(p, "Connecting to DASH stream...");
-    } else {
-        p->a_sb = stream_buf_open_url(p->net, info->audio_url, ua, info->audio_len, kAudWinCap);
-        if (!p->a_sb) {
+    } else if (!spec->want_video) {
+        /* Audio-only stream: probe moov first; auto-switches to DASH sidx if fragmented! */
+        p->v_sb = stream_buf_open_url(p->net, spec->primary_url, ua, spec->primary_len, kAudWinCap);
+        if (!p->v_sb) {
             set_error(p, "Could not open audio stream.");
             return false;
         }
-        p->state = PS_PROBE_DASH;
-        set_status(p, "Connecting to M4A stream...");
+        p->state = PS_PROBE_MOOV;
+        set_status(p, "Connecting to audio stream...");
+    } else {
+        p->v_sb = stream_buf_open_url(p->net, spec->primary_url, ua, spec->primary_len, kVidWinCap);
+        if (!p->v_sb) {
+            set_error(p, "Could not open media stream.");
+            return false;
+        }
+        p->state = PS_PROBE_MOOV;
+        set_status(p, "Connecting to media stream...");
     }
-    return true;
-}
-
-bool rec_player_play_url(RecPlayer *p, const char *url, bool want_video, bool fullscreen, const Rect *player_rect)
-{
-    if (!p || !url || !url[0] || !player_rect)
-        return false;
-    rec_player_stop(p);
-    p->rect = *player_rect;
-    compute_layout(p);
-
-    p->want_video = want_video;
-    p->want_fullscreen = want_video && fullscreen;
-    snprintf(p->label, sizeof p->label, "Direct Stream");
-    p->v_sb = stream_buf_open_url(p->net, url, "Recordilla/0.1 (Mac OS 9)", 0, kVidWinCap);
-    if (!p->v_sb) {
-        set_error(p, "Could not open URL.");
-        return false;
-    }
-    p->state = PS_PROBE_MOOV;
-    set_status(p, "Connecting...");
     return true;
 }
 

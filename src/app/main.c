@@ -1,14 +1,17 @@
-/* Recordilla: Standalone Native H.264 + AAC Streaming Media Player for Mac OS 9.
+/* Recordilla: Standalone Native H.264 + AAC Media Player for PowerPC Mac OS 9.
  *
- * Replaces QuickTime 6 and its 127.0.0.1 loopback proxy:
- *   - Direct HTTPS (TLS 1.3 via mbedTLS + Open Transport) & plain HTTP streaming
- *     into an in-memory sliding window (zero loopback, zero HDD writes).
- *   - Native MP4/M4A & DASH sidx/moof demuxer with instant full-length seeking.
- *   - Dual H.264 decoder (dynamic AVCDecLib AltiVec/G3 + built-in h264bsd fallback)
- *     and built-in fixed-point FAAD2 AAC-LC decoder -> Mac OS 9 Sound Manager.
- *   - Plays YouTube searches/URLs/playlists, direct MP4/M4A URLs, and local files. */
+ * Replaces QuickTime 6 and its HTTP/loopback limitations:
+ *   - Direct HTTPS (TLS 1.3 via Open Transport + mbedTLS) & HTTP streaming into
+ *     a 2 MB RAM sliding window (zero QuickTime 6, zero 127.0.0.1 loopback,
+ *     zero hard drive writes).
+ *   - Native MP4/M4A & DASH demuxer with full-length instant keyframe seeking.
+ *   - Dual H.264 decoder (dynamic AVCDecLib AltiVec/G3 + built-in h264bsd)
+ *     and fixed-point FAAD2 AAC-LC -> Mac OS 9 Sound Manager.
+ *   - System integration via Apple Events: 'aevt'/'odoc', 'GURL'/'GURL',
+ *     and 'RCDL'/'PLAY' + 'RCDL'/'STOP' (for Mac9Tube and other OS 9 apps). */
 #include <Multiverse.h>
 
+#include "../../include/recordilla_ipc.h"
 #include "core/core.h"
 #include "media/vid_dec.h"
 #include "net/net.h"
@@ -19,10 +22,8 @@
 #include "platform/macos9/net_ot.h"
 
 #include "player.h"
-#include "prefs.h"
 #include "updater.h"
 #include "version.h"
-#include "yt_innertube.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,26 +34,22 @@ static const unsigned char kEmbeddedRoots[] = {
 };
 
 enum {
+    /* 640x360 video + 28px Platinum transport bar = exact 1:1 360p blit with zero scaling! */
     kWinW = 640,
-    kWinH = 540,
-    kRowH = 20,
-    kVisibleRows = 10,
+    kWinH = 392,
 
     kMenuApple = 128,
     kMenuFile = 129,
     kMenuEdit = 130,
-    kMenuOptions = 132,
 
     kFileOpen = 1,
-    kFileFocus = 2,
+    kFileOpenURL = 2,
     kFilePlayPause = 4,
     kFileStop = 5,
-    kFilePrev = 6,
-    kFileNext = 7,
-    kFileFullscreen = 8,
-    kFilePrefs = 10,
-    kFileUpdate = 11,
-    kFileQuit = 13,
+    kFileFullscreen = 6,
+    kFileUpdate = 8,
+    kFileVersions = 9,
+    kFileQuit = 11,
 
     kEditCut = 1,
     kEditCopy = 2,
@@ -60,15 +57,8 @@ enum {
     kEditClear = 4,
     kEditSelectAll = 6,
 
-    kOptAudio = 1,
-    kOptVideo = 2,
-    kOpt144 = 4,
-    kOpt240 = 5,
-    kOpt360 = 6,
-    kOpt480 = 7,
-    kOpt720 = 8,
-    kOptFullscreen = 10,
-    kOptAutoNext = 11
+    kUrlWinW = 460,
+    kUrlWinH = 104
 };
 
 typedef struct App {
@@ -79,33 +69,17 @@ typedef struct App {
     AuOtNet *ot;
     AuNet *net;
     AuRootStore *roots;
-    YtClient *yt;
 
     WindowPtr win;
-    ControlHandle root_ctl;
-    ControlHandle ctl_edit;
-    ControlHandle ctl_go;
-    ControlHandle ctl_scroll;
-
-    RecPrefs prefs;
-
-    Rect list_rect;
-    Rect list_body_rect;
     Rect player_rect;
-
-    bool want_video;
-    YtSearchResult results;
-    int selected_idx;
-    int playing_idx;
-    int scroll_top;
-    unsigned long last_click_tick;
-    int last_click_idx;
-    char pending_play_vid[16];
-
-    char now_title[128];
-    char banner_msg[160];
-
     RecPlayer *player;
+
+    /* Native "Open URL..." modal-like Platinum window */
+    WindowPtr url_win;
+    ControlHandle url_root;
+    ControlHandle url_edit;
+    ControlHandle url_ok;
+    ControlHandle url_cancel;
 } App;
 
 static App g_app;
@@ -124,6 +98,20 @@ static void to_pstr(const char *s, Str255 out)
         memcpy(out + 1, s, n);
 }
 
+static void set_win_title(const char *title)
+{
+    if (!g_app.win)
+        return;
+    char buf[192];
+    if (title && title[0])
+        snprintf(buf, sizeof buf, "Recordilla - %s", title);
+    else
+        snprintf(buf, sizeof buf, "Recordilla");
+    Str255 ps;
+    to_pstr(buf, ps);
+    SetWTitle(g_app.win, ps);
+}
+
 static void on_oom(size_t bytes)
 {
     char buf[32];
@@ -136,262 +124,400 @@ static void on_oom(size_t bytes)
     ExitToShell();
 }
 
-static void inval_window_rect(const Rect *r)
+static void on_updater_status(const char *msg)
 {
-    if (!g_app.win || !r)
-        return;
-    GrafPtr saved;
-    GetPort(&saved);
-    SetPort((GrafPtr)g_app.win);
-    InvalRect(r);
-    SetPort(saved);
-}
-
-static void set_banner(const char *msg)
-{
-    snprintf(g_app.banner_msg, sizeof g_app.banner_msg, "%s", msg ? msg : "");
-    Rect r = {250, 12, 270, kWinW - 12};
-    inval_window_rect(&r);
+    if (msg && msg[0])
+        set_win_title(msg);
 }
 
 static void sync_menus(void)
 {
-    if (!g_app.win)
-        return;
-    bool busy = yt_client_busy(g_app.yt) || rec_player_is_busy(g_app.player);
-    bool playing = rec_player_is_playing(g_app.player);
-    bool has_prev = (g_app.playing_idx > 0 && g_app.playing_idx < g_app.results.count);
-    bool has_next = (g_app.playing_idx >= 0 && g_app.playing_idx + 1 < g_app.results.count);
-
     MenuHandle fm = GetMenuHandle(kMenuFile);
-    if (fm) {
-        if (playing)
-            EnableItem(fm, kFilePlayPause);
-        else
-            DisableItem(fm, kFilePlayPause);
-        if (busy)
-            EnableItem(fm, kFileStop);
-        else
-            DisableItem(fm, kFileStop);
-        if (has_prev)
-            EnableItem(fm, kFilePrev);
-        else
-            DisableItem(fm, kFilePrev);
-        if (has_next)
-            EnableItem(fm, kFileNext);
-        else
-            DisableItem(fm, kFileNext);
-        if (rec_player_is_video_active(g_app.player))
-            EnableItem(fm, kFileFullscreen);
-        else
-            DisableItem(fm, kFileFullscreen);
-    }
-
-    MenuHandle om = GetMenuHandle(kMenuOptions);
-    if (om) {
-        CheckItem(om, kOptAudio, !g_app.want_video);
-        CheckItem(om, kOptVideo, g_app.want_video);
-        CheckItem(om, kOpt144, g_app.prefs.video_res == 144);
-        CheckItem(om, kOpt240, g_app.prefs.video_res == 240);
-        CheckItem(om, kOpt360, g_app.prefs.video_res == 360);
-        CheckItem(om, kOpt480, g_app.prefs.video_res == 480);
-        CheckItem(om, kOpt720, g_app.prefs.video_res == 720);
-        CheckItem(om, kOptFullscreen, g_app.prefs.play_fullscreen);
-        CheckItem(om, kOptAutoNext, g_app.prefs.auto_next);
-    }
+    if (!fm)
+        return;
+    bool playing = rec_player_is_playing(g_app.player);
+    bool busy = rec_player_is_busy(g_app.player);
+    if (playing)
+        EnableItem(fm, kFilePlayPause);
+    else
+        DisableItem(fm, kFilePlayPause);
+    if (busy)
+        EnableItem(fm, kFileStop);
+    else
+        DisableItem(fm, kFileStop);
+    if (rec_player_is_video_active(g_app.player))
+        EnableItem(fm, kFileFullscreen);
+    else
+        DisableItem(fm, kFileFullscreen);
 }
 
-static void update_scrollbar(void)
+/* ---- Open URL... Platinum Window ---- */
+
+static void url_win_close(void)
 {
-    if (!g_app.ctl_scroll)
+    if (!g_app.url_win)
         return;
-    int max_top = g_app.results.count - kVisibleRows;
-    if (max_top < 0)
-        max_top = 0;
-    if (g_app.scroll_top > max_top)
-        g_app.scroll_top = max_top;
-    if (g_app.scroll_top < 0)
-        g_app.scroll_top = 0;
-    SetControlMaximum(g_app.ctl_scroll, (short)max_top);
-    SetControlValue(g_app.ctl_scroll, (short)g_app.scroll_top);
+    DisposeWindow(g_app.url_win);
+    g_app.url_win = NULL;
+    g_app.url_root = NULL;
+    g_app.url_edit = NULL;
+    g_app.url_ok = NULL;
+    g_app.url_cancel = NULL;
 }
 
-static void start_resolve_video(const char *vid, const char *hint_title, int idx);
-
-static void play_track_at(int idx)
+static void url_win_submit(void)
 {
-    if (idx < 0 || idx >= g_app.results.count)
+    if (!g_app.url_edit)
         return;
-    g_app.selected_idx = idx;
-    if (idx < g_app.scroll_top)
-        g_app.scroll_top = idx;
-    else if (idx >= g_app.scroll_top + kVisibleRows)
-        g_app.scroll_top = idx - kVisibleRows + 1;
-    update_scrollbar();
-    inval_window_rect(&g_app.list_body_rect);
-    const YtSearchItem *it = &g_app.results.items[idx];
-    start_resolve_video(it->video_id, it->title, idx);
-}
-
-static void on_player_resolved(void *ctx, YtMediaInfo *info)
-{
-    (void)ctx;
-    if (!info->ok) {
-        set_banner(info->error[0] ? info->error : "Could not load video.");
-        yt_media_info_free(info);
-        sync_menus();
-        return;
-    }
-
-    snprintf(g_app.now_title, sizeof g_app.now_title, "%s", info->title);
-    const YtVideoFmt *vf = g_app.want_video ? yt_media_pick_video(info, g_app.prefs.video_res) : NULL;
-    char msg[160];
-    if (g_app.want_video && (vf || info->video_url)) {
-        const char *lbl = (vf && vf->label[0]) ? vf->label : (info->video_label[0] ? info->video_label : "MP4");
-        snprintf(msg, sizeof msg, "Playing %s - %s", lbl, info->title);
-    } else {
-        snprintf(msg, sizeof msg, "Playing AAC - %s", info->title);
-    }
-    set_banner(msg);
-
-    rec_player_play_yt(g_app.player, info, g_app.want_video, g_app.prefs.video_res, g_app.prefs.play_fullscreen,
-                       &g_app.player_rect);
-    yt_media_info_free(info);
-    sync_menus();
-}
-
-static void on_search_done(void *ctx, const YtSearchResult *res)
-{
-    (void)ctx;
-    if (!res->ok) {
-        g_app.results.count = 0;
-        g_app.selected_idx = -1;
-        g_app.playing_idx = -1;
-        g_app.scroll_top = 0;
-        g_app.pending_play_vid[0] = 0;
-        update_scrollbar();
-        inval_window_rect(&g_app.list_rect);
-        set_banner(res->error[0] ? res->error : "Search failed.");
-        sync_menus();
-        return;
-    }
-
-    g_app.results = *res;
-    g_app.selected_idx = res->count > 0 ? 0 : -1;
-    g_app.playing_idx = -1;
-    g_app.scroll_top = 0;
-    update_scrollbar();
-    inval_window_rect(&g_app.list_rect);
-
-    if (res->is_playlist && res->count > 0) {
-        int start_idx = 0;
-        if (g_app.pending_play_vid[0]) {
-            for (int i = 0; i < res->count; i++) {
-                if (strcmp(res->items[i].video_id, g_app.pending_play_vid) == 0) {
-                    start_idx = i;
-                    break;
-                }
-            }
-        }
-        g_app.pending_play_vid[0] = 0;
-        play_track_at(start_idx);
-        return;
-    }
-    g_app.pending_play_vid[0] = 0;
-
-    char msg[128];
-    snprintf(msg, sizeof msg, "%d results.", res->count);
-    set_banner(msg);
-    sync_menus();
-}
-
-static void start_resolve_video(const char *vid, const char *hint_title, int idx)
-{
-    if (!g_app.yt) {
-        set_banner("Network unavailable.");
-        return;
-    }
-    rec_player_stop(g_app.player);
-    g_app.playing_idx = idx;
-    snprintf(g_app.now_title, sizeof g_app.now_title, "%s", (hint_title && hint_title[0]) ? hint_title : vid);
-    char msg[128];
-    snprintf(msg, sizeof msg, "Loading %s...", g_app.now_title);
-    set_banner(msg);
-
-    bool prefer_muxed_360 = (g_app.want_video && g_app.prefs.video_res == 360);
-    if (!yt_client_resolve(g_app.yt, vid, prefer_muxed_360, on_player_resolved, NULL))
-        set_banner("Could not start request.");
-    sync_menus();
-}
-
-static void get_edit_text(char *out, size_t cap)
-{
-    if (!out || cap == 0)
-        return;
-    out[0] = 0;
-    if (!g_app.ctl_edit)
-        return;
+    char buf[1024];
     Size actual = 0;
-    if (GetControlData(g_app.ctl_edit, kAuControlEditTextPart, kAuControlEditTextTextTag, (Size)(cap - 1), out,
+    buf[0] = 0;
+    if (GetControlData(g_app.url_edit, kAuControlEditTextPart, kAuControlEditTextTextTag, (Size)(sizeof(buf) - 1), buf,
                        &actual) == noErr) {
         if (actual < 0)
             actual = 0;
-        if ((size_t)actual >= cap)
-            actual = (Size)(cap - 1);
-        out[actual] = 0;
+        if ((size_t)actual >= sizeof(buf))
+            actual = (Size)(sizeof(buf) - 1);
+        buf[actual] = 0;
     }
-}
+    url_win_close();
 
-static void trigger_go(void)
-{
-    char q[512];
-    get_edit_text(q, sizeof q);
-    char *s = q;
+    char *s = buf;
     while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
         s++;
-    size_t len = strlen(s);
-    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n'))
-        s[--len] = 0;
-    if (len == 0)
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n'))
+        s[--n] = 0;
+    if (n == 0)
         return;
 
-    /* 1. Direct non-YouTube HTTP/HTTPS media URL -> play natively! */
-    if ((strncmp(s, "http://", 7) == 0 || strncmp(s, "https://", 8) == 0) && strstr(s, "youtube.com") == NULL &&
-        strstr(s, "youtu.be") == NULL) {
-        rec_player_stop(g_app.player);
-        g_app.playing_idx = -1;
-        snprintf(g_app.now_title, sizeof g_app.now_title, "%s", s);
-        set_banner(s);
-        rec_player_play_url(g_app.player, s, g_app.want_video, g_app.prefs.play_fullscreen, &g_app.player_rect);
-        sync_menus();
-        return;
-    }
-
-    /* 2. YouTube playlist URL / ID */
-    char list_id[64] = {0};
-    char vid[16] = {0};
-    if (yt_extract_playlist_id(s, list_id)) {
-        if (yt_extract_video_id(s, vid))
-            snprintf(g_app.pending_play_vid, sizeof g_app.pending_play_vid, "%s", vid);
-        else
-            g_app.pending_play_vid[0] = 0;
-        set_banner("Loading playlist...");
-        yt_client_playlist(g_app.yt, list_id, on_search_done, NULL);
-        sync_menus();
-        return;
-    }
-
-    /* 3. YouTube video URL / ID */
-    if (yt_extract_video_id(s, vid)) {
-        start_resolve_video(vid, vid, -1);
-        return;
-    }
-
-    /* 4. YouTube search query */
-    set_banner("Searching YouTube...");
-    yt_client_search(g_app.yt, s, on_search_done, NULL);
+    RecStreamSpec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.primary_url = s;
+    spec.title = s;
+    spec.want_video = true;
+    set_win_title(s);
+    rec_player_play_stream(g_app.player, &spec, &g_app.player_rect);
     sync_menus();
 }
+
+static void url_win_open(void)
+{
+    if (g_app.url_win) {
+        SelectWindow(g_app.url_win);
+        return;
+    }
+    Rect sr = qd.screenBits.bounds;
+    short left = (short)((sr.left + sr.right - kUrlWinW) / 2);
+    short top = (short)((sr.top + sr.bottom - kUrlWinH) / 2);
+    if (top < 44)
+        top = 44;
+    Rect wr = {top, left, (short)(top + kUrlWinH), (short)(left + kUrlWinW)};
+    g_app.url_win =
+        NewCWindow(NULL, &wr, (ConstStr255Param) "\pOpen Media URL", true, noGrowDocProc, (WindowPtr)-1, true, 0);
+    if (!g_app.url_win)
+        return;
+
+    GrafPtr saved;
+    GetPort(&saved);
+    SetPort((GrafPtr)g_app.url_win);
+    SetThemeWindowBackground(g_app.url_win, kAuThemeBrushDialogBackgroundActive, true);
+    CreateRootControl(g_app.url_win, &g_app.url_root);
+
+    Rect r_lbl = {12, 16, 28, kUrlWinW - 16};
+    ControlHandle lbl = NewControl(g_app.url_win, &r_lbl, (ConstStr255Param) "\pEnter HTTP or HTTPS MP4/M4A URL:", true,
+                                   0, 0, 0, kAuControlStaticTextProc, 0);
+    EmbedControl(lbl, g_app.url_root);
+
+    Rect r_ed = {32, 16, 52, kUrlWinW - 16};
+    g_app.url_edit =
+        NewControl(g_app.url_win, &r_ed, (ConstStr255Param) "\p", true, 0, 0, 0, kAuControlEditTextProc, 0);
+    EmbedControl(g_app.url_edit, g_app.url_root);
+
+    Rect r_can = {68, kUrlWinW - 178, 88, kUrlWinW - 98};
+    g_app.url_cancel =
+        NewControl(g_app.url_win, &r_can, (ConstStr255Param) "\pCancel", true, 0, 0, 0, kAuControlPushButtonProc, 0);
+    EmbedControl(g_app.url_cancel, g_app.url_root);
+
+    Rect r_ok = {68, kUrlWinW - 88, 88, kUrlWinW - 16};
+    g_app.url_ok =
+        NewControl(g_app.url_win, &r_ok, (ConstStr255Param) "\pPlay", true, 0, 0, 0, kAuControlPushButtonProc, 0);
+    EmbedControl(g_app.url_ok, g_app.url_root);
+    Boolean yes = true;
+    SetControlData(g_app.url_ok, 0, kAuControlPushButtonDefaultTag, sizeof yes, (Ptr)&yes);
+
+    SetKeyboardFocus(g_app.url_win, g_app.url_edit, kAuControlEditTextPart);
+    DrawControls(g_app.url_win);
+    SetPort(saved);
+}
+
+static bool url_win_handle_event(const EventRecord *ev)
+{
+    if (!g_app.url_win || !ev)
+        return false;
+
+    if (ev->what == updateEvt && (WindowPtr)ev->message == g_app.url_win) {
+        GrafPtr saved;
+        GetPort(&saved);
+        SetPort((GrafPtr)g_app.url_win);
+        BeginUpdate(g_app.url_win);
+        Rect r;
+        GetWindowPortBounds(g_app.url_win, &r);
+        EraseRect(&r);
+        DrawControls(g_app.url_win);
+        EndUpdate(g_app.url_win);
+        SetPort(saved);
+        return true;
+    }
+    if (ev->what == activateEvt && (WindowPtr)ev->message == g_app.url_win) {
+        GrafPtr saved;
+        GetPort(&saved);
+        SetPort((GrafPtr)g_app.url_win);
+        if (g_app.url_root) {
+            if (ev->modifiers & activeFlag)
+                ActivateControl(g_app.url_root);
+            else
+                DeactivateControl(g_app.url_root);
+        }
+        SetPort(saved);
+        return true;
+    }
+    if ((ev->what == keyDown || ev->what == autoKey) && FrontWindow() == g_app.url_win) {
+        unsigned char ch = (unsigned char)(ev->message & charCodeMask);
+        SInt16 kc = (SInt16)((ev->message >> 8) & 0xFF);
+        if (ev->modifiers & cmdKey)
+            return false; /* Let Cmd+V/C/X/A reach Edit menu */
+        if (ch == '\r' || ch == 0x03) {
+            url_win_submit();
+            return true;
+        }
+        if (ch == 0x1B) {
+            url_win_close();
+            return true;
+        }
+        GrafPtr saved;
+        GetPort(&saved);
+        SetPort((GrafPtr)g_app.url_win);
+        HandleControlKey(g_app.url_edit, kc, (SInt16)ch, ev->modifiers);
+        SetPort(saved);
+        return true;
+    }
+    if (ev->what == mouseDown) {
+        WindowPtr hw = NULL;
+        short part = FindWindow(ev->where, &hw);
+        if (hw != g_app.url_win)
+            return false;
+        if (FrontWindow() != g_app.url_win) {
+            SelectWindow(g_app.url_win);
+            return true;
+        }
+        if (part == inDrag) {
+            Rect lim = qd.screenBits.bounds;
+            InsetRect(&lim, 4, 4);
+            DragWindow(g_app.url_win, ev->where, &lim);
+            return true;
+        }
+        if (part == inGoAway) {
+            if (TrackGoAway(g_app.url_win, ev->where))
+                url_win_close();
+            return true;
+        }
+        if (part == inContent) {
+            GrafPtr saved;
+            GetPort(&saved);
+            SetPort((GrafPtr)g_app.url_win);
+            Point pt = ev->where;
+            GlobalToLocal(&pt);
+            SInt16 cp = 0;
+            ControlHandle c = FindControlUnderMouse(pt, g_app.url_win, &cp);
+            if (c && c != g_app.url_root) {
+                if (c == g_app.url_edit) {
+                    SetKeyboardFocus(g_app.url_win, g_app.url_edit, kAuControlEditTextPart);
+                    HandleControlClick(c, pt, ev->modifiers, NULL);
+                } else if (HandleControlClick(c, pt, ev->modifiers, (ControlActionUPP)-1)) {
+                    if (c == g_app.url_ok) {
+                        SetPort(saved);
+                        url_win_submit();
+                        return true;
+                    }
+                    if (c == g_app.url_cancel) {
+                        SetPort(saved);
+                        url_win_close();
+                        return true;
+                    }
+                }
+            }
+            SetPort(saved);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* ---- Apple Event System Integration Handlers ---- */
+
+static char *ae_get_str_param(const AppleEvent *e, AEKeyword kw)
+{
+    DescType type;
+    Size size = 0;
+    if (AESizeOfParam((AppleEvent *)e, kw, &type, &size) != noErr || size <= 0 || size > 16384)
+        return NULL;
+    char *buf = au_alloc((size_t)size + 1);
+    Size actual = 0;
+    if (AEGetParamPtr((AppleEvent *)e, kw, typeChar, &type, buf, size, &actual) != noErr || actual <= 0) {
+        au_free(buf);
+        return NULL;
+    }
+    if (actual > size)
+        actual = size;
+    buf[actual] = 0;
+    return buf;
+}
+
+static uint64_t parse_u64_str(const char *s)
+{
+    if (!s || !s[0])
+        return 0;
+    uint64_t v = 0;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10u + (uint64_t)(*s - '0');
+        s++;
+    }
+    return v;
+}
+
+static pascal OSErr ae_open_app(const AppleEvent *e, AppleEvent *reply, long refcon)
+{
+    (void)e;
+    (void)reply;
+    (void)refcon;
+    return noErr;
+}
+
+static pascal OSErr ae_open_docs(const AppleEvent *e, AppleEvent *reply, long refcon)
+{
+    (void)reply;
+    (void)refcon;
+    AEDescList docs;
+    if (AEGetParamDesc((AppleEvent *)e, keyDirectObject, typeAEList, &docs) != noErr)
+        return errAEEventNotHandled;
+    long n = 0;
+    if (AECountItems(&docs, &n) == noErr && n >= 1) {
+        FSSpec spec;
+        AEKeyword kw;
+        DescType type;
+        Size size;
+        if (AEGetNthPtr(&docs, 1, typeFSS, &kw, &type, &spec, sizeof spec, &size) == noErr) {
+            char cname[64];
+            size_t nl = spec.name[0];
+            if (nl >= sizeof cname)
+                nl = sizeof(cname) - 1;
+            memcpy(cname, spec.name + 1, nl);
+            cname[nl] = 0;
+            set_win_title(cname);
+            rec_player_play_file(g_app.player, &spec, false, &g_app.player_rect);
+            if (g_app.win)
+                SelectWindow(g_app.win);
+            sync_menus();
+        }
+    }
+    AEDisposeDesc(&docs);
+    return noErr;
+}
+
+static pascal OSErr ae_get_url(const AppleEvent *e, AppleEvent *reply, long refcon)
+{
+    (void)reply;
+    (void)refcon;
+    char *url = ae_get_str_param(e, keyDirectObject);
+    if (!url)
+        return errAEEventNotHandled;
+    char *s = url;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+        s++;
+    size_t n = strlen(s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n'))
+        s[--n] = 0;
+    if (n > 0) {
+        RecStreamSpec spec;
+        memset(&spec, 0, sizeof spec);
+        spec.primary_url = s;
+        spec.title = s;
+        spec.want_video = true;
+        set_win_title(s);
+        rec_player_play_stream(g_app.player, &spec, &g_app.player_rect);
+        if (g_app.win)
+            SelectWindow(g_app.win);
+        sync_menus();
+    }
+    au_free(url);
+    return noErr;
+}
+
+static pascal OSErr ae_rcdl_play(const AppleEvent *e, AppleEvent *reply, long refcon)
+{
+    (void)reply;
+    (void)refcon;
+    char *url = ae_get_str_param(e, keyDirectObject);
+    if (!url || !url[0]) {
+        au_free(url);
+        return errAEEventNotHandled;
+    }
+    char *aurl = ae_get_str_param(e, kRecKeyAudioURL);
+    char *ua = ae_get_str_param(e, kRecKeyUserAgent);
+    char *title = ae_get_str_param(e, kRecKeyTitle);
+    char *vlen_s = ae_get_str_param(e, kRecKeyVideoLen);
+    char *alen_s = ae_get_str_param(e, kRecKeyAudioLen);
+    char *flags = ae_get_str_param(e, kRecKeyFlags);
+
+    RecStreamSpec spec;
+    memset(&spec, 0, sizeof spec);
+    spec.primary_url = url;
+    spec.audio_url = aurl;
+    spec.user_agent = ua;
+    spec.title = (title && title[0]) ? title : url;
+    spec.primary_len = parse_u64_str(vlen_s);
+    spec.audio_len = parse_u64_str(alen_s);
+    spec.want_video = !(flags && strchr(flags, 'a') != NULL);
+    spec.fullscreen = (flags && strchr(flags, 'f') != NULL);
+
+    set_win_title(spec.title);
+    rec_player_play_stream(g_app.player, &spec, &g_app.player_rect);
+    if (g_app.win && !spec.fullscreen)
+        SelectWindow(g_app.win);
+    sync_menus();
+
+    au_free(url);
+    au_free(aurl);
+    au_free(ua);
+    au_free(title);
+    au_free(vlen_s);
+    au_free(alen_s);
+    au_free(flags);
+    return noErr;
+}
+
+static pascal OSErr ae_rcdl_stop(const AppleEvent *e, AppleEvent *reply, long refcon)
+{
+    (void)e;
+    (void)reply;
+    (void)refcon;
+    rec_player_stop(g_app.player);
+    set_win_title(NULL);
+    sync_menus();
+    return noErr;
+}
+
+static pascal OSErr ae_quit(const AppleEvent *e, AppleEvent *reply, long refcon)
+{
+    (void)e;
+    (void)reply;
+    (void)refcon;
+    g_app.running = false;
+    return noErr;
+}
+
+/* ---- Menus & Actions ---- */
 
 static void open_local_file(void)
 {
@@ -408,32 +534,24 @@ static void open_local_file(void)
     memcpy(cname, reply.sfFile.name + 1, n);
     cname[n] = 0;
 
-    g_app.playing_idx = -1;
-    snprintf(g_app.now_title, sizeof g_app.now_title, "%s", cname);
-    set_banner(cname);
-    rec_player_play_file(g_app.player, &reply.sfFile, g_app.prefs.play_fullscreen, &g_app.player_rect);
-    sync_menus();
-}
-
-static void on_prefs_changed(void)
-{
-    g_app.want_video = g_app.prefs.default_video;
+    set_win_title(cname);
+    rec_player_play_file(g_app.player, &reply.sfFile, false, &g_app.player_rect);
     sync_menus();
 }
 
 static void do_edit_cmd(short item)
 {
-    if (!g_app.ctl_edit)
+    if (!g_app.url_win || !g_app.url_edit)
         return;
     TEHandle te = NULL;
     Size actual = 0;
-    if (GetControlData(g_app.ctl_edit, kAuControlEditTextPart, kAuControlEditTextTEHandleTag, sizeof te, (Ptr)&te,
+    if (GetControlData(g_app.url_edit, kAuControlEditTextPart, kAuControlEditTextTEHandleTag, sizeof te, (Ptr)&te,
                        &actual) != noErr ||
         !te)
         return;
     GrafPtr saved;
     GetPort(&saved);
-    SetPort((GrafPtr)g_app.win);
+    SetPort((GrafPtr)g_app.url_win);
     switch (item) {
     case kEditCut:
         TECut(te);
@@ -458,7 +576,7 @@ static void do_edit_cmd(short item)
     default:
         break;
     }
-    Draw1Control(g_app.ctl_edit);
+    Draw1Control(g_app.url_edit);
     SetPort(saved);
 }
 
@@ -489,37 +607,25 @@ static void handle_menu(long choice)
         case kFileOpen:
             open_local_file();
             break;
-        case kFileFocus:
-            if (g_app.ctl_edit) {
-                SetKeyboardFocus(g_app.win, g_app.ctl_edit, kAuControlEditTextPart);
-                do_edit_cmd(kEditSelectAll);
-            }
+        case kFileOpenURL:
+            url_win_open();
             break;
         case kFilePlayPause:
             rec_player_toggle_pause(g_app.player);
             break;
         case kFileStop:
-            yt_client_cancel(g_app.yt);
             rec_player_stop(g_app.player);
-            set_banner("Stopped.");
+            set_win_title(NULL);
             sync_menus();
-            break;
-        case kFilePrev:
-            if (g_app.playing_idx > 0)
-                play_track_at(g_app.playing_idx - 1);
-            break;
-        case kFileNext:
-            if (g_app.playing_idx >= 0 && g_app.playing_idx + 1 < g_app.results.count)
-                play_track_at(g_app.playing_idx + 1);
             break;
         case kFileFullscreen:
             rec_player_set_fullscreen(g_app.player, !rec_player_is_fullscreen(g_app.player));
             break;
-        case kFilePrefs:
-            prefs_win_open(&g_app.prefs, on_prefs_changed);
-            break;
         case kFileUpdate:
             updater_check_now();
+            break;
+        case kFileVersions:
+            updater_open_versions();
             break;
         case kFileQuit:
             g_app.running = false;
@@ -529,170 +635,8 @@ static void handle_menu(long choice)
         }
     } else if (menu_id == kMenuEdit) {
         do_edit_cmd(item);
-    } else if (menu_id == kMenuOptions) {
-        switch (item) {
-        case kOptAudio:
-            g_app.want_video = false;
-            g_app.prefs.default_video = false;
-            prefs_save(&g_app.prefs);
-            break;
-        case kOptVideo:
-            g_app.want_video = true;
-            g_app.prefs.default_video = true;
-            prefs_save(&g_app.prefs);
-            break;
-        case kOpt144:
-            g_app.prefs.video_res = 144;
-            prefs_save(&g_app.prefs);
-            break;
-        case kOpt240:
-            g_app.prefs.video_res = 240;
-            prefs_save(&g_app.prefs);
-            break;
-        case kOpt360:
-            g_app.prefs.video_res = 360;
-            prefs_save(&g_app.prefs);
-            break;
-        case kOpt480:
-            g_app.prefs.video_res = 480;
-            prefs_save(&g_app.prefs);
-            break;
-        case kOpt720:
-            g_app.prefs.video_res = 720;
-            prefs_save(&g_app.prefs);
-            break;
-        case kOptFullscreen:
-            g_app.prefs.play_fullscreen = !g_app.prefs.play_fullscreen;
-            prefs_save(&g_app.prefs);
-            break;
-        case kOptAutoNext:
-            g_app.prefs.auto_next = !g_app.prefs.auto_next;
-            prefs_save(&g_app.prefs);
-            break;
-        default:
-            break;
-        }
-        sync_menus();
     }
     HiliteMenu(0);
-}
-
-static void draw_results_list(void)
-{
-    RGBColor white = {0xFFFF, 0xFFFF, 0xFFFF};
-    RGBColor alt = {0xF3F3, 0xF5F5, 0xF9F9};
-    RGBColor sel = {0x3333, 0x6666, 0xCCCC};
-    RGBColor border = {0x8888, 0x8888, 0x8888};
-    RGBColor black = {0, 0, 0};
-    RGBColor dim = {0x6666, 0x6666, 0x6666};
-
-    RGBBackColor(&white);
-    EraseRect(&g_app.list_body_rect);
-    RGBForeColor(&border);
-    FrameRect(&g_app.list_rect);
-
-    TextFont(3);
-    TextSize(10);
-    TextFace(0);
-
-    for (int row = 0; row < kVisibleRows; row++) {
-        int idx = g_app.scroll_top + row;
-        if (idx >= g_app.results.count)
-            break;
-        const YtSearchItem *it = &g_app.results.items[idx];
-        Rect rr = {(short)(g_app.list_body_rect.top + 1 + row * kRowH), (short)(g_app.list_body_rect.left + 1),
-                   (short)(g_app.list_body_rect.top + 1 + (row + 1) * kRowH), (short)(g_app.list_body_rect.right - 1)};
-        bool is_sel = (idx == g_app.selected_idx);
-        if (is_sel) {
-            RGBForeColor(&sel);
-            PaintRect(&rr);
-            RGBForeColor(&white);
-        } else if (row & 1) {
-            RGBForeColor(&alt);
-            PaintRect(&rr);
-            RGBForeColor(&black);
-        } else {
-            RGBForeColor(&black);
-        }
-
-        char line[160];
-        if (idx == g_app.playing_idx)
-            snprintf(line, sizeof line, "> %s", it->title);
-        else
-            snprintf(line, sizeof line, "%s", it->title);
-
-        Str255 ps;
-        to_pstr(line, ps);
-        while (ps[0] > 3 && StringWidth(ps) > (short)(rr.right - rr.left - 62))
-            ps[0]--;
-        MoveTo((short)(rr.left + 6), (short)(rr.bottom - 5));
-        DrawString(ps);
-
-        if (it->duration[0]) {
-            if (!is_sel)
-                RGBForeColor(&dim);
-            Str255 dp;
-            to_pstr(it->duration, dp);
-            short dw = StringWidth(dp);
-            MoveTo((short)(rr.right - dw - 6), (short)(rr.bottom - 5));
-            DrawString(dp);
-        }
-    }
-    ForeColor(blackColor);
-    BackColor(whiteColor);
-}
-
-static void draw_window(void)
-{
-    Rect bounds;
-    GetWindowPortBounds(g_app.win, &bounds);
-    SetThemeWindowBackground(g_app.win, kAuThemeBrushDialogBackgroundActive, false);
-    EraseRect(&bounds);
-    DrawControls(g_app.win);
-    draw_results_list();
-
-    TextFont(3);
-    TextSize(10);
-    TextFace(0);
-    ForeColor(blackColor);
-    Str255 bp;
-    to_pstr(g_app.banner_msg[0] ? g_app.banner_msg : "Ready.", bp);
-    MoveTo(14, 264);
-    DrawString(bp);
-
-    rec_player_draw(g_app.player);
-}
-
-static pascal void scroll_action(ControlHandle ctl, SInt16 part)
-{
-    int delta = 0;
-    if (part == inUpButton)
-        delta = -1;
-    else if (part == inDownButton)
-        delta = 1;
-    else if (part == inPageUp)
-        delta = -(kVisibleRows - 1);
-    else if (part == inPageDown)
-        delta = kVisibleRows - 1;
-    if (delta == 0)
-        return;
-    int max_top = g_app.results.count - kVisibleRows;
-    if (max_top < 0)
-        max_top = 0;
-    int nt = g_app.scroll_top + delta;
-    if (nt < 0)
-        nt = 0;
-    if (nt > max_top)
-        nt = max_top;
-    if (nt != g_app.scroll_top) {
-        g_app.scroll_top = nt;
-        SetControlValue(ctl, (short)nt);
-        GrafPtr saved;
-        GetPort(&saved);
-        SetPort((GrafPtr)g_app.win);
-        draw_results_list();
-        SetPort(saved);
-    }
 }
 
 static void handle_mouse_down(const EventRecord *ev)
@@ -725,80 +669,25 @@ static void handle_mouse_down(const EventRecord *ev)
             g_app.running = false;
         return;
     }
-    if (part != inContent)
-        return;
-
-    if (rec_player_event(g_app.player, ev))
-        return;
-
-    GrafPtr saved;
-    GetPort(&saved);
-    SetPort((GrafPtr)g_app.win);
-    Point pt = ev->where;
-    GlobalToLocal(&pt);
-
-    SInt16 cpart = 0;
-    ControlHandle ctl = FindControlUnderMouse(pt, g_app.win, &cpart);
-    if (ctl && ctl != g_app.root_ctl) {
-        if (ctl == g_app.ctl_edit) {
-            SetKeyboardFocus(g_app.win, g_app.ctl_edit, kAuControlEditTextPart);
-            HandleControlClick(ctl, pt, ev->modifiers, NULL);
-        } else if (ctl == g_app.ctl_scroll) {
-            ControlActionUPP upp = NewControlActionUPP(scroll_action);
-            if (cpart == inThumb) {
-                HandleControlClick(ctl, pt, ev->modifiers, NULL);
-                g_app.scroll_top = GetControlValue(ctl);
-                inval_window_rect(&g_app.list_body_rect);
-            } else {
-                TrackControl(ctl, pt, upp);
-            }
-            DisposeControlActionUPP(upp);
-        } else {
-            if (HandleControlClick(ctl, pt, ev->modifiers, (ControlActionUPP)-1)) {
-                if (ctl == g_app.ctl_go)
-                    trigger_go();
-            }
-        }
-        SetPort(saved);
-        return;
-    }
-
-    if (PtInRect(pt, &g_app.list_body_rect) && g_app.results.count > 0) {
-        int row = (pt.v - (g_app.list_body_rect.top + 1)) / kRowH;
-        int idx = g_app.scroll_top + row;
-        if (row >= 0 && row < kVisibleRows && idx >= 0 && idx < g_app.results.count) {
-            unsigned long now = TickCount();
-            bool dbl = (idx == g_app.last_click_idx && (now - g_app.last_click_tick) <= (unsigned long)GetDblTime());
-            g_app.selected_idx = idx;
-            g_app.last_click_idx = idx;
-            g_app.last_click_tick = now;
-            inval_window_rect(&g_app.list_body_rect);
-            if (dbl)
-                play_track_at(idx);
-        }
-    }
-    SetPort(saved);
+    if (part == inContent)
+        (void)rec_player_event(g_app.player, ev);
 }
 
 static void handle_key_down(const EventRecord *ev)
 {
     unsigned char ch = (unsigned char)(ev->message & charCodeMask);
-    SInt16 keycode = (SInt16)((ev->message >> 8) & 0xFF);
     if (ev->modifiers & cmdKey) {
         sync_menus();
         handle_menu(MenuKey((short)ch));
         return;
     }
-    if (ch == '\r' || ch == 0x03) {
-        trigger_go();
-        return;
-    }
-    if (g_app.ctl_edit) {
-        GrafPtr saved;
-        GetPort(&saved);
-        SetPort((GrafPtr)g_app.win);
-        HandleControlKey(g_app.ctl_edit, keycode, (SInt16)ch, ev->modifiers);
-        SetPort(saved);
+    if (ch == ' ') {
+        rec_player_toggle_pause(g_app.player);
+    } else if (ch == 0x1C) {
+        uint32_t cur = rec_player_position_ms(g_app.player);
+        rec_player_seek_ms(g_app.player, cur > 10000u ? cur - 10000u : 0);
+    } else if (ch == 0x1D) {
+        rec_player_seek_ms(g_app.player, rec_player_position_ms(g_app.player) + 10000u);
     }
 }
 
@@ -813,36 +702,12 @@ static bool init_window(void)
         left = 8;
     Rect wr = {top, left, (short)(top + kWinH), (short)(left + kWinW)};
 
-    g_app.win = NewCWindow(NULL, &wr, (ConstStr255Param) "\pRecordilla", true, documentProc, (WindowPtr)-1, true, 0);
+    g_app.win = NewCWindow(NULL, &wr, (ConstStr255Param) "\pRecordilla", true, noGrowDocProc, (WindowPtr)-1, true, 0);
     if (!g_app.win)
         return false;
 
     SetPort((GrafPtr)g_app.win);
-    SetThemeWindowBackground(g_app.win, kAuThemeBrushDialogBackgroundActive, false);
-    CreateRootControl(g_app.win, &g_app.root_ctl);
-
-    Rect r_edit = {14, 14, 34, 552};
-    g_app.ctl_edit = NewControl(g_app.win, &r_edit, (ConstStr255Param) "\p", true, 0, 0, 0, kAuControlEditTextProc, 0);
-
-    Rect r_go = {13, 560, 35, kWinW - 14};
-    g_app.ctl_go = NewControl(g_app.win, &r_go, (ConstStr255Param) "\pGo", true, 0, 0, 0, kAuControlPushButtonProc, 0);
-    Boolean is_def = true;
-    SetControlData(g_app.ctl_go, 0, kAuControlPushButtonDefaultTag, sizeof is_def, (Ptr)&is_def);
-
-    SetRect(&g_app.list_rect, 14, 44, kWinW - 14, 44 + kVisibleRows * kRowH + 2);
-    SetRect(&g_app.list_body_rect, g_app.list_rect.left, g_app.list_rect.top, (short)(g_app.list_rect.right - 16),
-            g_app.list_rect.bottom);
-    Rect r_sb = {g_app.list_rect.top, (short)(g_app.list_rect.right - 16), g_app.list_rect.bottom,
-                 g_app.list_rect.right};
-    g_app.ctl_scroll = NewControl(g_app.win, &r_sb, (ConstStr255Param) "\p", true, 0, 0, 0, scrollBarProc, 0);
-
-    /* Taller native player area (612 x 254) for embedded video + Platinum scrub bar */
-    SetRect(&g_app.player_rect, 14, 272, kWinW - 14, kWinH - 14);
-
-    g_app.selected_idx = -1;
-    g_app.playing_idx = -1;
-    g_app.last_click_idx = -1;
-    SetKeyboardFocus(g_app.win, g_app.ctl_edit, kAuControlEditTextPart);
+    SetRect(&g_app.player_rect, 0, 0, kWinW, kWinH);
     return true;
 }
 
@@ -851,17 +716,13 @@ static void init_network(void)
     g_app.entropy = au_mac_entropy_new();
     long err = 0;
     g_app.ot = au_ot_net_new(g_app.entropy, &err);
-    if (!g_app.ot) {
-        snprintf(g_app.banner_msg, sizeof g_app.banner_msg,
-                 "Open Transport unavailable (err %ld) - local files still work.", err);
+    if (!g_app.ot)
         return;
-    }
     g_app.net = au_net_new(au_ot_net_ops(g_app.ot));
     char rerr[128] = {0};
     g_app.roots = au_roots_load(kEmbeddedRoots, sizeof kEmbeddedRoots, rerr, sizeof rerr);
     if (g_app.roots)
         au_net_set_roots(g_app.net, g_app.roots);
-    g_app.yt = yt_client_new(g_app.net);
 }
 
 int main(void)
@@ -877,6 +738,14 @@ int main(void)
 
     au_set_oom_handler(on_oom);
 
+    /* Register Classic Mac OS 9 Apple Events for system & Mac9Tube integration */
+    AEInstallEventHandler(kCoreEventClass, kAEOpenApplication, NewAEEventHandlerUPP(ae_open_app), 0, false);
+    AEInstallEventHandler(kCoreEventClass, kAEOpenDocuments, NewAEEventHandlerUPP(ae_open_docs), 0, false);
+    AEInstallEventHandler(kCoreEventClass, kAEQuitApplication, NewAEEventHandlerUPP(ae_quit), 0, false);
+    AEInstallEventHandler('GURL', 'GURL', NewAEEventHandlerUPP(ae_get_url), 0, false);
+    AEInstallEventHandler(kRecordillaAEClass, kRecordillaAEPlay, NewAEEventHandlerUPP(ae_rcdl_play), 0, false);
+    AEInstallEventHandler(kRecordillaAEClass, kRecordillaAEStop, NewAEEventHandlerUPP(ae_rcdl_stop), 0, false);
+
     Handle mbar = GetNewMBar(128);
     if (mbar) {
         SetMenuBar(mbar);
@@ -884,7 +753,6 @@ int main(void)
         DrawMenuBar();
     }
 
-    prefs_load(&g_app.prefs);
     rec_player_global_init();
     init_network();
     if (!init_window())
@@ -892,34 +760,28 @@ int main(void)
 
     g_app.player = rec_player_new(g_app.win, g_app.net);
     rec_player_set_rect(g_app.player, &g_app.player_rect);
-    g_app.want_video = g_app.prefs.default_video;
 
     if (g_app.net)
-        updater_init(g_app.net, &g_app.running, g_app.prefs.check_updates, set_banner);
+        updater_init(g_app.net, &g_app.running, false, on_updater_status);
 
-    if (!g_app.banner_msg[0]) {
-        snprintf(g_app.banner_msg, sizeof g_app.banner_msg, "Ready (%s + FAAD2, Zero QuickTime).",
-                 vid_dec_has_avcdeclib() ? (vid_dec_has_altivec() ? "AVCDecLib AltiVec" : "AVCDecLib G3")
-                                         : "Built-in h264bsd");
-    }
     sync_menus();
-
     g_app.running = true;
     g_app.active = true;
-    unsigned long last_ctrl_tick = 0;
 
     while (g_app.running) {
         bool playing = rec_player_is_playing(g_app.player);
         bool vid_active = rec_player_is_video_active(g_app.player);
-        bool urgent_net = rec_player_needs_net(g_app.player) || yt_client_busy(g_app.yt) || updater_busy();
+        bool urgent_net = rec_player_needs_net(g_app.player) || updater_busy();
         bool hot = urgent_net || playing || (g_app.net && au_net_active(g_app.net) > 0);
 
         EventRecord ev;
         if (WaitNextEvent(everyEvent, &ev, (urgent_net || playing) ? 0L : (hot ? 1L : 8L), NULL)) {
             if (g_app.entropy)
                 au_mac_entropy_event(g_app.entropy, &ev);
-            if (!updater_handle_event(&ev) && !prefs_win_handle_event(&ev) &&
-                !(rec_player_is_fullscreen(g_app.player) && rec_player_event(g_app.player, &ev))) {
+            if (ev.what == kHighLevelEvent) {
+                AEProcessAppleEvent(&ev);
+            } else if (!updater_handle_event(&ev) && !url_win_handle_event(&ev) &&
+                       !(rec_player_is_fullscreen(g_app.player) && rec_player_event(g_app.player, &ev))) {
                 switch (ev.what) {
                 case mouseDown:
                     handle_mouse_down(&ev);
@@ -931,7 +793,7 @@ int main(void)
                 case updateEvt:
                     if ((WindowPtr)ev.message == g_app.win) {
                         BeginUpdate(g_app.win);
-                        draw_window();
+                        rec_player_draw(g_app.player);
                         EndUpdate(g_app.win);
                     }
                     break;
@@ -951,10 +813,8 @@ int main(void)
 
         if (g_app.player) {
             rec_player_idle(g_app.player);
-            if (rec_player_consume_finished(g_app.player) && g_app.prefs.auto_next && g_app.playing_idx >= 0 &&
-                g_app.playing_idx + 1 < g_app.results.count) {
-                play_track_at(g_app.playing_idx + 1);
-            }
+            if (rec_player_consume_finished(g_app.player))
+                sync_menus();
         }
 
         if (g_app.entropy)
@@ -970,22 +830,12 @@ int main(void)
         if (g_app.ot)
             au_ot_net_idle(g_app.ot);
 
-        if (g_app.yt)
-            yt_client_idle(g_app.yt);
         updater_idle();
-
-        unsigned long now = TickCount();
-        if (g_app.win && g_app.active && !playing && !prefs_win_is_open() &&
-            !rec_player_is_fullscreen(g_app.player) && (now - last_ctrl_tick) >= 15UL) {
-            last_ctrl_tick = now;
-            IdleControls(g_app.win);
-        }
     }
 
-    prefs_win_close();
+    url_win_close();
     updater_shutdown();
     rec_player_free(g_app.player);
-    yt_client_free(g_app.yt);
     if (g_app.net)
         au_net_free(g_app.net);
     if (g_app.roots)

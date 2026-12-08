@@ -74,8 +74,6 @@ if(AURA_MACOS9)
         ${REC_MEDIA_SOURCES}
         src/app/main.c
         src/app/player.c
-        src/app/prefs.c
-        src/app/yt_innertube.c
         src/app/updater_parse.c
         src/app/updater_mac.c
         src/platform/macos9/net_ot.c
@@ -95,7 +93,6 @@ else()
     add_executable(test_recordilla
         tests/test_recordilla.c
         ${REC_MEDIA_SOURCES}
-        src/app/yt_innertube.c
         src/app/updater_parse.c)
     target_include_directories(test_recordilla PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_link_libraries(test_recordilla aura_engine rec_faad2 rec_h264bsd m)
