@@ -4,6 +4,7 @@
 #include "avcC_parse.h"
 #include "core/core.h"
 #include "h264bsd_decoder.h"
+#include "h264bsd_util.h"
 
 #include <stdlib.h>
 #include <string.h>

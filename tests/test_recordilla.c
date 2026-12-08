@@ -8,9 +8,17 @@
 #include "media/vid_blit.h"
 #include "media/vid_dec.h"
 
-#include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+#define CHECK(cond)                                                                      \
+    do {                                                                                 \
+        if (!(cond)) {                                                                   \
+            fprintf(stderr, "TEST FAILED at %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
+            exit(1);                                                                     \
+        }                                                                                \
+    } while (0)
 
 static void wr16(uint8_t *p, uint16_t v)
 {
@@ -71,8 +79,8 @@ static void test_mp4_probe_and_demux(void)
     memcpy(probe + 28, "mdat", 4);
     uint64_t moff = 0, msz = 0, next = 0;
     int rc = mp4_probe_find_moov(probe, sizeof probe, 0, &moff, &msz, &next);
-    assert(rc == 2);
-    assert(next == 24u + 10u * 1024u * 1024u);
+    CHECK(rc == 2);
+    CHECK(next == 24u + 10u * 1024u * 1024u);
 
     /* 2. Build a synthetic valid 2-track progressive moov (avc1 + mp4a) */
     AuBuf moov;
@@ -247,25 +255,25 @@ static void test_mp4_probe_and_demux(void)
 
     Mp4Demux d;
     mp4_demux_init(&d);
-    assert(mp4_demux_parse_moov(&d, (const uint8_t *)moov.data, moov.len));
-    assert(d.ok && !d.fragmented);
-    assert(d.duration_ms == 5000);
-    assert(d.video.present && d.video.width == 640 && d.video.height == 360);
-    assert(d.video.sample_count == 5);
-    assert(d.video.samples[0].offset == 4096 && d.video.samples[0].is_key == 1);
-    assert(d.video.samples[2].offset == 6096 && d.video.samples[2].is_key == 0);
-    assert(d.video.samples[3].offset == 7096 && d.video.samples[3].is_key == 1);
-    assert(mp4_track_find_keyframe(&d.video, 2500) == 0);
-    assert(mp4_track_find_keyframe(&d.video, 3500) == 3);
-    assert(d.audio.present && d.audio.sample_rate == 44100 && d.audio.channels == 2);
-    assert(d.audio.asc_len == 2 && d.audio.asc[0] == 0x12 && d.audio.asc[1] == 0x10);
-    assert(d.audio.sample_count == 2 && d.audio.samples[1].offset == 9352);
+    CHECK(mp4_demux_parse_moov(&d, (const uint8_t *)moov.data, moov.len));
+    CHECK(d.ok && !d.fragmented);
+    CHECK(d.duration_ms == 5000);
+    CHECK(d.video.present && d.video.width == 640 && d.video.height == 360);
+    CHECK(d.video.sample_count == 5);
+    CHECK(d.video.samples[0].offset == 4096 && d.video.samples[0].is_key == 1);
+    CHECK(d.video.samples[2].offset == 6096 && d.video.samples[2].is_key == 0);
+    CHECK(d.video.samples[3].offset == 7096 && d.video.samples[3].is_key == 1);
+    CHECK(mp4_track_find_keyframe(&d.video, 2500) == 0);
+    CHECK(mp4_track_find_keyframe(&d.video, 3500) == 3);
+    CHECK(d.audio.present && d.audio.sample_rate == 44100 && d.audio.channels == 2);
+    CHECK(d.audio.asc_len == 2 && d.audio.asc[0] == 0x12 && d.audio.asc[1] == 0x10);
+    CHECK(d.audio.sample_count == 2 && d.audio.samples[1].offset == 9352);
 
     /* Verify FAAD2 fixed-point AAC decoder opens with the parsed AudioSpecificConfig */
     AudDec *ad = aud_dec_open(d.audio.asc, d.audio.asc_len);
-    assert(ad != NULL);
-    assert(aud_dec_sample_rate(ad) == 44100);
-    assert(aud_dec_channels(ad) == 2);
+    CHECK(ad != NULL);
+    CHECK(aud_dec_sample_rate(ad) == 44100);
+    CHECK(aud_dec_channels(ad) == 2);
     aud_dec_reset(ad);
     aud_dec_close(ad);
 
@@ -287,48 +295,48 @@ static void test_yuv_blit(void)
     uint32_t rgb32[16];
     vid_blit_rgb16(&f, rgb16, 4 * 2, 4, 4);
     vid_blit_rgb32(&f, rgb32, 4 * 4, 4, 4);
-    assert(rgb16[0] == 0x7FFF);
-    assert(rgb32[0] == 0x00FFFFFFu);
+    CHECK(rgb16[0] == 0x7FFF);
+    CHECK(rgb32[0] == 0x00FFFFFFu);
 
     /* Scaled blit test (4x4 -> 8x6) */
     uint16_t scaled16[8 * 6];
     vid_blit_rgb16(&f, scaled16, 8 * 2, 8, 6);
-    assert(scaled16[0] == 0x7FFF && scaled16[8 * 6 - 1] == 0x7FFF);
+    CHECK(scaled16[0] == 0x7FFF && scaled16[8 * 6 - 1] == 0x7FFF);
 }
 
 static void test_aud_mac_ring(void)
 {
     AudMac *am = aud_mac_open(44100);
-    assert(am != NULL);
+    CHECK(am != NULL);
     int16_t pcm[2048];
     memset(pcm, 0, sizeof pcm);
     int pushed = aud_mac_push_pcm(am, pcm, 1024);
-    assert(pushed == 1024);
+    CHECK(pushed == 1024);
     aud_mac_idle(am);
-    assert(aud_mac_is_drained(am));
-    assert(aud_mac_clock_ms(am) >= 22 && aud_mac_clock_ms(am) <= 24);
+    CHECK(aud_mac_is_drained(am));
+    CHECK(aud_mac_clock_ms(am) >= 22 && aud_mac_clock_ms(am) <= 24);
     aud_mac_flush(am, 5000);
-    assert(aud_mac_clock_ms(am) == 5000);
+    CHECK(aud_mac_clock_ms(am) == 5000);
     aud_mac_close(am);
 }
 
 static void test_yt_and_updater(void)
 {
     char vid[16] = {0};
-    assert(yt_extract_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ", vid));
-    assert(strcmp(vid, "dQw4w9WgXcQ") == 0);
+    CHECK(yt_extract_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ", vid));
+    CHECK(strcmp(vid, "dQw4w9WgXcQ") == 0);
 
     char list[64] = {0};
-    assert(yt_extract_playlist_id("https://www.youtube.com/playlist?list=PL1234567890abcdef", list));
-    assert(strcmp(list, "PL1234567890abcdef") == 0);
+    CHECK(yt_extract_playlist_id("https://www.youtube.com/playlist?list=PL1234567890abcdef", list));
+    CHECK(strcmp(list, "PL1234567890abcdef") == 0);
 
-    assert(updater_compare_ver("0.1.2", "0.1.1") > 0);
-    assert(updater_compare_ver("0.1.1", "0.1.1") == 0);
+    CHECK(updater_compare_ver("0.1.2", "0.1.1") > 0);
+    CHECK(updater_compare_ver("0.1.1", "0.1.1") == 0);
 
     UpRelease rel;
-    assert(updater_parse_redirect_tag("https://github.com/Destiouj/recordilla/releases/tag/v0.1.5", &rel));
-    assert(strcmp(rel.version, "0.1.5") == 0);
-    assert(strstr(rel.url, "Destiouj/recordilla/releases/download/v0.1.5/Recordilla-0.1.5.app.bin") != NULL);
+    CHECK(updater_parse_redirect_tag("https://github.com/Destiouj/recordilla/releases/tag/v0.1.5", &rel));
+    CHECK(strcmp(rel.version, "0.1.5") == 0);
+    CHECK(strstr(rel.url, "Destiouj/recordilla/releases/download/v0.1.5/Recordilla-0.1.5.app.bin") != NULL);
 }
 
 int main(void)
