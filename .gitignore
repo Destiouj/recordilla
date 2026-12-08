@@ -1,0 +1,9 @@
+build/
+toolchain/Retro68/
+toolchain/build/
+*.o
+*.a
+*.bin
+*.hqx
+!assets/aura-roots.bin
+.DS_Store
