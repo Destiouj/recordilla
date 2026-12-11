@@ -762,7 +762,7 @@ int main(void)
     rec_player_set_rect(g_app.player, &g_app.player_rect);
 
     if (g_app.net)
-        updater_init(g_app.net, &g_app.running, false, on_updater_status);
+        updater_init(g_app.net, &g_app.running, true, on_updater_status);
 
     sync_menus();
     g_app.running = true;
