@@ -4,9 +4,9 @@ Standalone native H.264 + AAC system media player for PowerPC Mac OS 9 — desig
 
 ## Features
 - **Zero QuickTime 6, Zero Loopback, Zero HDD writes:** Direct Open Transport + mbedTLS TLS 1.3 and HTTP streaming into a 2 MB RAM sliding window (`stream_buf.c`).
-- **Native MP4/M4A & DASH Demuxer:** Parses `moov` and DASH `sidx` + `moof` for full-length instant keyframe seeking on a native Platinum scrub bar.
+- **Native MP4/M4A, DASH & WebM Demuxers:** Parses `moov`, DASH `sidx` + `moof`, and EBML/WebM Clusters + Cues for live streaming and full-length instant seeking on a native Platinum scrub bar.
 - **Dual Native H.264 Decoder:** Dynamically binds `AVCDecLib` from `Extensions` (G4 AltiVec + Main/High + G3 skip levels) with built-in `h264bsd` Baseline fallback.
-- **Built-in Fixed-Point AAC-LC / HE-AAC:** `FAAD2` (`FIXED_POINT=1`) straight into Mac OS 9 Sound Manager (`SndNewChannel` / 4-buffer `bufferCmd` + `callBackCmd`) as master A/V sync clock.
+- **Built-in Fixed-Point AAC-LC / HE-AAC & Opus:** `FAAD2` (`FIXED_POINT=1`) + `libopus 1.5.2` (fixed-point) straight into Mac OS 9 Sound Manager (`SndNewChannel` / 4-buffer `bufferCmd` + `callBackCmd`) as master A/V sync clock.
 - **1:1 Native 640×360 Window & Fullscreen (`Cmd+F`):** Fast integer YUV420 -> 16-bit RGB555 or 32-bit xRGB8888 matching screen depth.
 - **Open Local Files (`Cmd+O`) & Direct URLs (`Cmd+U`).**
 

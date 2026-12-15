@@ -225,7 +225,7 @@ static void url_win_open(void)
     CreateRootControl(g_app.url_win, &g_app.url_root);
 
     Rect r_lbl = {12, 16, 28, kUrlWinW - 16};
-    ControlHandle lbl = NewControl(g_app.url_win, &r_lbl, (ConstStr255Param) "\pEnter HTTP or HTTPS MP4/M4A URL:", true,
+    ControlHandle lbl = NewControl(g_app.url_win, &r_lbl, (ConstStr255Param) "\pEnter HTTP or HTTPS MP4/M4A/WebM URL:", true,
                                    0, 0, 0, kAuControlStaticTextProc, 0);
     EmbedControl(lbl, g_app.url_root);
 

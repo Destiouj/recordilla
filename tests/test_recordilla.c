@@ -276,6 +276,14 @@ static void test_mp4_probe_and_demux(void)
     aud_dec_reset(ad);
     aud_dec_close(ad);
 
+    /* Verify libopus fixed-point Opus decoder opens cleanly */
+    AudDec *od = aud_dec_open_opus(2, 48000);
+    CHECK(od != NULL);
+    CHECK(aud_dec_sample_rate(od) == 48000);
+    CHECK(aud_dec_channels(od) == 2);
+    aud_dec_reset(od);
+    aud_dec_close(od);
+
     mp4_demux_free(&d);
     au_buf_free(&moov);
 }

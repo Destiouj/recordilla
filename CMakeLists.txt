@@ -30,9 +30,11 @@ set_property(SOURCE ${AURA_ENGINE_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS A
 include(third_party/mbedtls.cmake)
 include(third_party/faad2.cmake)
 include(third_party/h264bsd.cmake)
+include(third_party/opus.cmake)
 
 set(REC_MEDIA_SOURCES
     src/media/mp4_demux.c
+    src/media/webm_demux.c
     src/media/stream_buf.c
     src/media/vid_dec.c
     src/media/vid_blit.c
@@ -88,12 +90,12 @@ if(AURA_MACOS9)
     target_compile_definitions(Recordilla PRIVATE AU_HEAP_ZONE=1 RECORDILLA_MACOS9=1)
     set_source_files_properties(${CMAKE_SOURCE_DIR}/src/app/main.c PROPERTIES
         OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/assets/aura-roots.bin)
-    target_link_libraries(Recordilla aura_engine rec_faad2 rec_h264bsd AppearanceLib OpenTransportLib OpenTptInternetLib m)
+    target_link_libraries(Recordilla aura_engine rec_faad2 rec_h264bsd rec_opus AppearanceLib OpenTransportLib OpenTptInternetLib m)
 else()
     add_executable(test_recordilla
         tests/test_recordilla.c
         ${REC_MEDIA_SOURCES}
         src/app/updater_parse.c)
     target_include_directories(test_recordilla PRIVATE ${CMAKE_SOURCE_DIR}/src)
-    target_link_libraries(test_recordilla aura_engine rec_faad2 rec_h264bsd m)
+    target_link_libraries(test_recordilla aura_engine rec_faad2 rec_h264bsd rec_opus m)
 endif()
